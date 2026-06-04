@@ -28,6 +28,7 @@ from pathlib import Path
 
 import requests
 from bs4 import BeautifulSoup
+from fp.fp import FreeProxy
 
 # Ensure stdout/stderr handle non-ASCII player names on Windows terminals
 if hasattr(sys.stdout, "reconfigure"):
@@ -57,6 +58,37 @@ HEADERS = {
 
 
 # ---------------------------------------------------------------------------
+# IP rotation
+# ---------------------------------------------------------------------------
+
+class ProxyRotator:
+    """
+    Maintains a pool of free HTTPS proxies and rotates to a new one on demand.
+    Falls back to a direct (no-proxy) connection if no working proxy is found.
+    """
+
+    def __init__(self) -> None:
+        self._proxies: dict | None = None  # None = direct connection
+
+    def rotate(self) -> None:
+        """Fetch a fresh proxy from the free-proxy pool and activate it."""
+        try:
+            proxy_url = FreeProxy(rand=True, timeout=2, https=True, anonym=True).get()
+            self._proxies = {"http": proxy_url, "https": proxy_url}
+            print(f"    [proxy] rotated to {proxy_url}")
+        except Exception as exc:
+            self._proxies = None
+            print(f"    [proxy] no proxy available ({exc}), using direct connection")
+
+    @property
+    def proxies(self) -> dict | None:
+        return self._proxies
+
+
+_rotator = ProxyRotator()
+
+
+# ---------------------------------------------------------------------------
 # I/O helpers
 # ---------------------------------------------------------------------------
 
@@ -65,26 +97,48 @@ def ensure_cache_dirs() -> None:
     PLAYERS_CACHE.mkdir(parents=True, exist_ok=True)
 
 
-def fetch_with_cache(url: str, cache_path: Path, max_retries: int = 5) -> str:
+def fetch_with_cache(url: str, cache_path: Path, max_retries: int = 6) -> str:
     """Return page HTML from disk cache if present, otherwise fetch and save.
 
-    On HTTP 429 (rate-limited), waits with exponential back-off before retrying.
+    On HTTP 429 (rate-limited), rotates to a new IP and retries.
+    On proxy errors, falls back to direct connection automatically.
     """
     if cache_path.exists():
         return cache_path.read_text(encoding="utf-8")
     print(f"    GET {url}")
     for attempt in range(max_retries):
-        resp = requests.get(url, headers=HEADERS, timeout=30)
+        try:
+            resp = requests.get(
+                url,
+                headers=HEADERS,
+                proxies=_rotator.proxies,
+                timeout=20,
+            )
+        except requests.exceptions.ProxyError:
+            print(f"    [proxy] connection failed — rotating …")
+            _rotator.rotate()
+            continue
+        except requests.exceptions.ConnectionError:
+            print(f"    [proxy] connection error — rotating …")
+            _rotator.rotate()
+            continue
+
         if resp.status_code == 429:
-            wait = REQUEST_DELAY * (2 ** attempt) * 10  # 15s, 30s, 60s, 120s, 240s
-            print(f"    429 rate-limited — waiting {wait:.0f}s before retry {attempt + 1}/{max_retries} …")
+            wait = 10 * (2 ** attempt)  # 10s, 20s, 40s, 80s, 160s, 320s
+            print(
+                f"    429 rate-limited — rotating IP and waiting {wait}s "
+                f"(attempt {attempt + 1}/{max_retries}) …"
+            )
+            _rotator.rotate()
             time.sleep(wait)
             continue
+
         resp.raise_for_status()
         cache_path.write_text(resp.text, encoding="utf-8")
         time.sleep(REQUEST_DELAY)
         return resp.text
-    raise RuntimeError(f"Failed to fetch {url} after {max_retries} retries (persistent 429)")
+
+    raise RuntimeError(f"Failed to fetch {url} after {max_retries} retries")
 
 
 # ---------------------------------------------------------------------------
