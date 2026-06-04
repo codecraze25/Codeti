@@ -46,7 +46,7 @@ PLAYERS_CACHE = CACHE_DIR / "players"
 OUTPUT_FILE = Path("output.json")
 
 # Polite delay (seconds) between live HTTP requests
-REQUEST_DELAY = 1.5
+REQUEST_DELAY = 3.0
 
 HEADERS = {
     "User-Agent": (
@@ -65,16 +65,26 @@ def ensure_cache_dirs() -> None:
     PLAYERS_CACHE.mkdir(parents=True, exist_ok=True)
 
 
-def fetch_with_cache(url: str, cache_path: Path) -> str:
-    """Return page HTML from disk cache if present, otherwise fetch and save."""
+def fetch_with_cache(url: str, cache_path: Path, max_retries: int = 5) -> str:
+    """Return page HTML from disk cache if present, otherwise fetch and save.
+
+    On HTTP 429 (rate-limited), waits with exponential back-off before retrying.
+    """
     if cache_path.exists():
         return cache_path.read_text(encoding="utf-8")
     print(f"    GET {url}")
-    resp = requests.get(url, headers=HEADERS, timeout=30)
-    resp.raise_for_status()
-    cache_path.write_text(resp.text, encoding="utf-8")
-    time.sleep(REQUEST_DELAY)
-    return resp.text
+    for attempt in range(max_retries):
+        resp = requests.get(url, headers=HEADERS, timeout=30)
+        if resp.status_code == 429:
+            wait = REQUEST_DELAY * (2 ** attempt) * 10  # 15s, 30s, 60s, 120s, 240s
+            print(f"    429 rate-limited — waiting {wait:.0f}s before retry {attempt + 1}/{max_retries} …")
+            time.sleep(wait)
+            continue
+        resp.raise_for_status()
+        cache_path.write_text(resp.text, encoding="utf-8")
+        time.sleep(REQUEST_DELAY)
+        return resp.text
+    raise RuntimeError(f"Failed to fetch {url} after {max_retries} retries (persistent 429)")
 
 
 # ---------------------------------------------------------------------------
