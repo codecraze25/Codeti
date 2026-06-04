@@ -21,12 +21,19 @@ Output:
 
 import json
 import re
+import sys
 import time
 from collections import defaultdict
 from pathlib import Path
 
 import requests
 from bs4 import BeautifulSoup
+
+# Ensure stdout/stderr handle non-ASCII player names on Windows terminals
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 # ---------------------------------------------------------------------------
 # Configuration
