@@ -88,9 +88,10 @@ def fetch_all_players() -> list[dict]:
         html = fetch_with_cache(url, cache_path)
         soup = BeautifulSoup(html, "lxml")
 
-        player_div = soup.find("div", id="div_players")
+        # The container ID ends with an underscore: div_players_
+        player_div = soup.find("div", id="div_players_")
         if not player_div:
-            print(f"    WARNING: #div_players not found for letter '{letter}'")
+            print(f"    WARNING: #div_players_ not found for letter '{letter}'")
             continue
 
         for a_tag in player_div.find_all("a"):
